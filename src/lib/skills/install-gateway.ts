@@ -6,7 +6,7 @@ import {
 import { getPackagedSkillById } from "@/lib/skills/catalog";
 import { readPackagedSkillFiles } from "@/lib/skills/packaged";
 import {
-  resolveWorkspaceFromAgentFiles,
+  resolveAgentWorkspaceProvenance,
   type PackagedSkillInstallRequest,
   type PackagedSkillInstallResult,
 } from "@/lib/skills/types";
@@ -34,16 +34,17 @@ const isRootWorkspace = (workspaceDir: string) => {
 
 const validateWorkspaceInstallTarget = (params: {
   workspaceDir: string;
+  rootWorkspaceConfirmed: boolean;
   agentId?: string;
   agentName?: string;
 }) => {
-  if (isRootWorkspace(params.workspaceDir)) {
+  if (isRootWorkspace(params.workspaceDir) && !params.rootWorkspaceConfirmed) {
     const targetLabel =
       normalizeOptional(params.agentName) ||
       normalizeOptional(params.agentId) ||
       "the selected agent";
     throw new Error(
-      `Cannot install a packaged skill because the workspace reported for ${targetLabel} resolves to the gateway root workspace (${params.workspaceDir}). Re-select the agent and refresh the marketplace before installing.`
+      `Cannot install a packaged skill because the workspace reported for ${targetLabel} resolves to the gateway root workspace (${params.workspaceDir}) and the agent's own files did not confirm it. Re-select the agent and refresh the marketplace before installing.`
     );
   }
 };
@@ -104,17 +105,20 @@ export const installPackagedSkillViaGatewayAgent = async (params: {
   }
 
   let workspaceDir = normalizeRequired(params.request.workspaceDir, "workspaceDir");
+  let rootWorkspaceConfirmed = false;
   if (isRootWorkspace(workspaceDir) && normalizeOptional(params.request.agentId)) {
-    const recoveredWorkspace = await resolveWorkspaceFromAgentFiles(
+    const provenance = await resolveAgentWorkspaceProvenance(
       params.client,
       normalizeOptional(params.request.agentId)
     );
-    if (recoveredWorkspace) {
-      workspaceDir = recoveredWorkspace;
+    if (provenance.workspaceDir) {
+      workspaceDir = provenance.workspaceDir;
     }
+    rootWorkspaceConfirmed = provenance.rootWorkspaceConfirmed;
   }
   validateWorkspaceInstallTarget({
     workspaceDir,
+    rootWorkspaceConfirmed,
     agentId: params.request.agentId,
     agentName: params.request.agentName,
   });

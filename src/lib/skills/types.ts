@@ -141,26 +141,77 @@ const resolveWorkspaceDirFromPath = (filePath: string | null | undefined): strin
   return candidate;
 };
 
-export const resolveWorkspaceFromAgentFiles = async (
+const normalizeWorkspacePath = (value: string | null | undefined): string =>
+  value?.trim().replace(/[\\/]+$/, "") ?? "";
+
+const resolveParentDirFromPath = (filePath: string | null | undefined): string | null => {
+  const normalized = normalizeWorkspacePath(filePath);
+  if (!normalized) return null;
+  const index = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (index <= 0) return null;
+  return normalized.slice(0, index).trim() || null;
+};
+
+export type AgentWorkspaceProvenance = {
+  /**
+   * A workspace recovered from agent file provenance. Set when the agent files
+   * prove the agent lives somewhere other than the gateway root workspace, or
+   * when they confirm the root workspace really is this agent's workspace.
+   */
+  workspaceDir: string | null;
+  /**
+   * True when the agent's own files live inside the gateway root workspace,
+   * which is the normal layout for the gateway's main agent. In that case the
+   * root workspace is a legitimate install target rather than a stale report.
+   */
+  rootWorkspaceConfirmed: boolean;
+};
+
+/**
+ * Inspects the agent's own files to work out which workspace directory really
+ * backs an agent. The gateway sometimes reports the root workspace for agents
+ * that have their own directory, so a non-root path found here wins. When the
+ * agent files themselves sit in the root workspace, the root workspace is
+ * confirmed instead of being treated as a bad report.
+ */
+export const resolveAgentWorkspaceProvenance = async (
   client: GatewayClient,
   agentId: string
-): Promise<string | null> => {
+): Promise<AgentWorkspaceProvenance> => {
+  let confirmedRootWorkspace: string | null = null;
   for (const name of ["IDENTITY.md", "SOUL.md", "AGENTS.md"] as const) {
     try {
       const file = await readGatewayAgentFile({ client, agentId, name });
-      const workspace = file.workspace?.trim() ?? "";
+      const workspace = normalizeWorkspacePath(file.workspace);
       if (workspace && !isLikelyRootWorkspace(workspace)) {
-        return workspace;
+        return { workspaceDir: workspace, rootWorkspaceConfirmed: false };
       }
       const derivedFromPath = resolveWorkspaceDirFromPath(file.path);
       if (derivedFromPath) {
-        return derivedFromPath;
+        return { workspaceDir: derivedFromPath, rootWorkspaceConfirmed: false };
+      }
+      if (confirmedRootWorkspace) {
+        continue;
+      }
+      const parentDir = resolveParentDirFromPath(file.path);
+      if (parentDir && isLikelyRootWorkspace(parentDir) && parentDir === workspace) {
+        confirmedRootWorkspace = parentDir;
       }
     } catch {
       // Best-effort provenance recovery only.
     }
   }
-  return null;
+  return confirmedRootWorkspace
+    ? { workspaceDir: confirmedRootWorkspace, rootWorkspaceConfirmed: true }
+    : { workspaceDir: null, rootWorkspaceConfirmed: false };
+};
+
+export const resolveWorkspaceFromAgentFiles = async (
+  client: GatewayClient,
+  agentId: string
+): Promise<string | null> => {
+  const provenance = await resolveAgentWorkspaceProvenance(client, agentId);
+  return provenance.rootWorkspaceConfirmed ? null : provenance.workspaceDir;
 };
 
 export const loadAgentSkillStatus = async (
